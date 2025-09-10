@@ -1,38 +1,39 @@
 #![no_main]
 #![no_std]
 
+//! This uses code from the microbit crate speaker-v2 demo.
+//!
+//! This demo plays 8-bit audio — a sample hard-compiled
+//! into the code — out the speaker via high-frequency
+//! hardware PWM.
+//!
+//! The chipping rate for the PWM (and thus the "sample
+//! rate" for the audio) is 62.5K samples/second. This means
+//! that the chipping noise is at the Nyquist frequency of
+//! 31.25KHz, which might be beyond what the speaker can do
+//! (it probably isn't) and should be above the likely human
+//! hearing range.
+//!
+//! If we wanted a higher sample rate, we'd have to cut down
+//! the bits-per-sample: in the limiting case we'd end up
+//! with one bit per sample sigma-delta at 16MHz, which
+//! might actually be better but without modeling the output
+//! filtering would more likely be garbage.
+//!
+//! If the Cargo feature `external_out` is enabled, this
+//! code will output to P0 on the MB2 edge connector instead
+//! of the speaker.
+
 mod resample;
 use resample::resample;
 
-/// This uses code from the microbit crate speaker-v2 demo.
-///
-/// This demo plays 8-bit audio — a sample hard-compiled
-/// into the code — out the speaker via high-frequency
-/// hardware PWM.
-///
-/// The chipping rate for the PWM (and thus the "sample
-/// rate" for the audio) is 62.5K samples/second. This means
-/// that the chipping noise is at the Nyquist frequency of
-/// 31.25KHz, which might be beyond what the speaker can do
-/// (it probably isn't) and should be above the likely human
-/// hearing range.
-///
-/// If we wanted a higher sample rate, we'd have to cut down
-/// the bits-per-sample: in the limiting case we'd end up
-/// with one bit per sample sigma-delta at 16MHz, which
-/// might actually be better but without modeling the output
-/// filtering would more likely be garbage.
-///
-/// If the Cargo feature `external_out` is enabled, this
-/// code will output to P0 on the MB2 edge connector instead
-/// of the speaker.
-
 use panic_rtt_target as _;
 
-use cortex_m::asm;
+// use cortex_m::asm;
 use cortex_m_rt::entry;
-use microbit::{Board, hal::{gpio, pwm}, pac::{self, interrupt}};
-use rtt_target::{rprintln, rtt_init_print};
+use microbit::{Board, hal::{gpio, pwm}, pac::interrupt};
+use rtt_target::rtt_init_print;
+// use rtt_target::rprintln;
 
 // 8-bit unsigned audio data at 3906 samples per second.
 // 16× upsampling gives 62_496 samples per second rate,
@@ -46,11 +47,16 @@ static SAMPLE: &[u8] = include_bytes!("sample.u8");
 static mut BUFFERS: [[u16; BLOCK_SIZE]; 2] = [[0; BLOCK_SIZE]; 2];
 const BLOCK_SIZE: usize = 16384;
 
-fn fill_array<I>(x: &mut I, a: &mut [u16])
+// Safety: `a` must point to valid storage.
+unsafe fn fill_array<I>(x: &mut I, a: *mut [u16; BLOCK_SIZE])
     where I: Iterator<Item=u16>
 {
-    for v in a {
-        *v = x.next().unwrap();
+    let a = a as *mut u16;
+    for i in 0..BLOCK_SIZE {
+        unsafe {
+            let p = a.add(i);
+            *p = x.next().unwrap();
+        }
     }
 }
 
@@ -136,8 +142,9 @@ fn main() -> ! {
         speaker.reset_event(event_seq0_end);
         speaker.reset_event(event_seq1_end);
         unsafe { 
-            for buffer in &mut BUFFERS {
-                fill_array(&mut sample, buffer);
+            #[allow(clippy::needless_range_loop)]
+            for i in 0..=1 {
+                fill_array(&mut sample, &raw mut BUFFERS[i]);
             }
 
             // Start the sine wave.
@@ -149,13 +156,13 @@ fn main() -> ! {
     loop {
         while !dma.is_event_triggered(event_seq0_end) && !dma.is_event_triggered(event_seq1_end) {};
         //asm::wfi();
-        rprintln!("awake");
+        //rprintln!("awake");
         if dma.is_event_triggered(event_seq0_end) {
-            unsafe { fill_array(&mut sample, &mut BUFFERS[0]) };
+            unsafe { fill_array(&mut sample, &raw mut BUFFERS[0]) };
             dma.reset_event(event_seq0_end);
         }
         if dma.is_event_triggered(event_seq1_end) {
-            unsafe { fill_array(&mut sample, &mut BUFFERS[1]) };
+            unsafe { fill_array(&mut sample, &raw mut BUFFERS[1]) };
             dma.reset_event(event_seq1_end);
         }
     }
